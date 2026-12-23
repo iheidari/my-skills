@@ -1,0 +1,481 @@
+From 8624753ebab79c0473e013077e392cb75f3ee479 Mon Sep 17 00:00:00 2001
+From: Iman Heidari <iman@heidari.ca>
+Date: Thu, 22 Oct 2026 11:24:33 -0700
+Subject: [PATCH] Add narrated-lesson-video skill (user-invoked only)
+
+Turns study material into ~10-minute narrated MP4 lessons: animated
+diagram slides rendered with Chromium, Kokoro TTS voice-over, crossfades,
+captions and a quiz. Supports a parallel series via render_queue.py.
+disable-model-invocation: true, so only the user can call it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KJcusEUcmip7NTQZsEq4UN
+---
+ skills/narrated-lesson-video/SKILL.md         |  80 +++++++
+ skills/narrated-lesson-video/scripts/build.py | 205 ++++++++++++++++++
+ skills/narrated-lesson-video/scripts/check.py |  24 ++
+ skills/narrated-lesson-video/scripts/lib.py   |  54 +++++
+ .../scripts/render_queue.py                   |  38 ++++
+ skills/narrated-lesson-video/scripts/sheet.py |  14 ++
+ 6 files changed, 415 insertions(+)
+ create mode 100644 skills/narrated-lesson-video/SKILL.md
+ create mode 100644 skills/narrated-lesson-video/scripts/build.py
+ create mode 100644 skills/narrated-lesson-video/scripts/check.py
+ create mode 100644 skills/narrated-lesson-video/scripts/lib.py
+ create mode 100644 skills/narrated-lesson-video/scripts/render_queue.py
+ create mode 100644 skills/narrated-lesson-video/scripts/sheet.py
+
+diff --git a/skills/narrated-lesson-video/SKILL.md b/skills/narrated-lesson-video/SKILL.md
+new file mode 100644
+index 0000000..c302975
+--- /dev/null
++++ b/skills/narrated-lesson-video/SKILL.md
+@@ -0,0 +1,80 @@
++---
++name: narrated-lesson-video
++description: "Turn study material into ~10-minute narrated MP4 lessons with animated diagram slides, natural TTS voice, captions and a quiz; one video or a parallel series. Use for 'make a narrated lesson video from this', 'turn these sections into a video series'."
++disable-model-invocation: true
++---
++
++# Narrated lesson videos
++
++Produces teaching videos like a polished explainer: dark-theme 1920x1080 slides whose diagrams build up step by step in sync with a natural voice-over (Kokoro TTS), crossfades, soft captions (toggleable mov_text track) and a pause-and-answer quiz at the end. Output is one MP4 per lesson, named with its number ("2. MCP in Depth.mp4").
++
++## How it works
++- A **topic file** (`topics/NN_slug.py`) defines scenes with `scene(tag, title, html, svg, says, pause)`. `says` is a list of narration steps; any element with `s=k` appears at step k.
++- `build.py images` renders one PNG per step with headless Chromium; `audio` voices each step; `assemble` lays clips on a timeline (lead 0.55 s, tail 0.65 s, crossfade 0.35 s within a scene and 0.6 s between scenes), mixes narration, writes captions, encodes H.264 + AAC.
++- Roughly 150 spoken words per minute: **1,350 to 1,600 words gives about 10 to 11 minutes.**
++
++## Setup (once per environment)
++1. Make a working folder (e.g. `./lesson-video`). Copy the five scripts from this skill's `scripts/` folder into it (`lib.py`, `build.py`, `render_queue.py`, `check.py`, `sheet.py`) and create `topics/`. The scripts locate everything relative to their own folder, so do not run them from inside the skill directory.
++2. Dependencies: `pip install kokoro-onnx soundfile playwright pillow numpy` (add `--break-system-packages` if pip refuses), and `ffmpeg` on PATH. If no Chromium is available (`/opt/pw-browsers` absent), run `python3 -m playwright install chromium`. Fonts: Inter is used if installed, otherwise sans-serif.
++3. Voice model (Hugging Face is often blocked; GitHub releases work). Into `<folder>/tts/`:
++   - `https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx` (~325 MB)
++   - `https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin` (~28 MB)
++   Or set `TTS_DIR` to a folder that already has them. Default voice `af_heart`; override with env `VOICE` (e.g. `am_michael`, `bf_emma`).
++4. Smoke test: write a 2-scene topic, run `TOPIC=$PWD/topics/01_demo.py python3 build.py images audio assemble`.
++
++## Writing a lesson (the part that makes it good)
++- **Source material first.** Teach only what the user's material says; well-known fundamentals are fine. Never invent product names, versions, dates or statistics. Label made-up example numbers "illustrative" on the slide and in narration.
++- **Structure:** title scene (hero title + 2 to 4 part boxes revealed at step 1) → teaching scenes → a scene tying the topic to the learner's own experience when you know it → "three lines to say out loud" (for interview prep) or a recap → 3 quiz scenes → outro naming the next lesson.
++- **15 to 20 scenes, 1 to 5 steps each, 1 to 3 sentences per step.** Lead each scene with its point.
++- **Every scene carries a visual:** flows, layered stacks, comparisons as grids of boxes, loops, timelines, Venn diagrams (inline SVG in `svg`). Build diagrams up in sync with the narration. No paragraph slides; slide text is short labels, never the narration itself.
++- **Layout:** header occupies y≈60 to 170; content y≈220 to 990, x≈100 to 1820. Box titles 26 to 40 px, `sub=` lines 22 px, body text 24 to 34 px. Fit roughly width / (size × 0.55) characters per line.
++- **Narration is spoken by TTS:** warm, direct, second person. No markdown, parentheses, slashes or code identifiers (put those on the slide). Spell symbols out ("percent", "to"). Add letter-by-letter acronyms to the topic's `TTS_FIX` (e.g. `{"ACL": "A C L", "OSFI": "Oz-fee"}`). It is case-sensitive plain substring replacement: put longer keys before shorter ones that they contain (`"RAGAS"` before `"RAG"`), and avoid keys that occur inside other words. `build.py` already handles ReAct, A2A, OTel, MCP, ADK, LLM.
++- **Quiz scene pattern:** question text, a "Pause and answer" pill at `s=0`, the answer box at `s=1`, `pause={0: 4.0}`; narration step 0 reads the question and ends "Pause and answer."
++
++### Topic file template
++```python
++import sys, os; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++from lib import *
++FINAL = "/abs/path/out/2. Lesson Title.mp4"   # numbered final name
++FOOTER = "Lesson title"                        # small footer; use &amp; for &
++TTS_FIX = {}
++
++scene("Series name", "", (
++    text(160, 300, 1600, "Lesson<br>title", size=104, weight=800, cls="hero")
++    + text(160, 560, 1400, "One-line subtitle", size=34, color=GRAY)
++    + box(160, 700, 470, 140, "1 · Part one", "what it covers", BLUE, s=1, size=34)
++    + box(675, 700, 470, 140, "2 · Part two", "what it covers", VIOLET, s=1, size=34)
++), "", ["Welcome. This lesson covers ...", "It has two parts. First ... Second ..."])
++
++scene("Part 1 · Topic", "A flow, built up step by step", (
++    box(160, 400, 380, 120, "Input", "where it starts", BLUE)
++    + box(770, 400, 380, 120, "Process", "the key step", TEAL, s=1)
++    + box(1380, 400, 380, 120, "Output", "what you get", AMBER, s=2)
++), arrow(540, 460, 765, 460, s=1, color=TEAL) + arrow(1150, 460, 1375, 460, s=2, color=AMBER, label="result", ly=-14),
++   ["Everything starts with the input.", "Then the key step happens here.", "And this is what you get out."])
++
++scene("Quick check", "", (
++    text(160, 250, 1600, "Question 1 of 3", size=30, color=AMBER, weight=700)
++    + text(160, 320, 1600, "The question?", size=54, weight=700)
++    + pill(160, 560, "Pause and answer", GRAY, size=26)
++    + box(160, 660, 1600, 170, "The answer.", "", TEAL, s=1, size=40)
++), "", ["Question one. The question? Pause and answer.", "The answer, explained in a sentence."], pause={0: 4.0})
++```
++Helpers: `box(x,y,w,h,title,sub,color,s,size,cls)` (cls: `row` for left/right layout, `mono`, `frame` dashed container, `hl` highlight), `text(x,y,w,html,s,size,color,align,weight,cls)` (`hero` = gradient title), `pill(x,y,label,color,s,size)`, `arrow(x1,y1,x2,y2,s,color,label,bend,lx,ly,dash,both)` (quadratic; `bend` curves it; `both` = double-headed). Colours: `BLUE TEAL AMBER PINK VIOLET GRAY`. The current step's newly revealed boxes glow automatically.
++
++## Check slides before voicing (required)
++```
++TOPIC=$PWD/topics/NN_slug.py python3 build.py images
++python3 sheet.py build/NN_slug/img <scratch>/sheets_NN     # contact sheets of each scene's final step
++```
++Look at every sheet and 2 to 3 full-size frames (`build/NN_slug/img/sXX_K.png`). Fix overlap, overflow, clipped text, arrows crossing boxes or labels, near-empty slides, off-stage elements; re-render until clean. Check an early step of a multi-step scene to confirm later elements are hidden. Then count narration words (sum of `says`).
++
++## Render and deliver
++- One lesson: `TOPIC=$PWD/topics/NN_slug.py python3 build.py audio assemble` (images already rendered), run as a background task; a 10-minute lesson takes ~12 to 13 min on 2 cores. Then `python3 check.py "<final.mp4>" <scratch>/chk`, look at the sheet (mean volume should be about −23 dB, max about −1 dB; streams video, audio, subtitle with matching durations), and send the MP4 to the user.
++- A series in parallel: spawn one subagent per lesson to write its topic file and check its slides (give each the source section, NN, slug, final file name, footer and next lesson's title; tell them to create `topics/NN_slug.ready` when done and NOT to run audio/assemble). Start `python3 render_queue.py <count>` once as a long background task (not detached with nohup or &, which gets killed). It renders each ready lesson in turn and logs `START/DONE/FAIL` to `build/queue.log`; watch it with a monitor that greps `DONE|FAIL|FINISHED`, and deliver each video as it lands. Writing parallelizes well; rendering is CPU-bound, so keep it serial on small machines.
++
++## Pitfalls learned the hard way
++- Never name a script `queue.py` (or any stdlib module name) in the working folder: Playwright imports `queue`, picks up the script, and every render spawns another queue, a fork storm.
++- Never `pkill -f` or `pgrep -f` with a pattern that also appears in your own shell command; it matches itself (kills your own command, or loops forever waiting). Anchor patterns, e.g. `pkill -f '^python3 build\.py'`.
++- Audio is cached per step in `build/NN/aud/`; delete a step's WAV after changing its narration, or everything if TTS_FIX changes.
++- Re-running `assemble` alone is cheap after audio exists.
+diff --git a/skills/narrated-lesson-video/scripts/build.py b/skills/narrated-lesson-video/scripts/build.py
+new file mode 100644
+index 0000000..147d0e2
+--- /dev/null
++++ b/skills/narrated-lesson-video/scripts/build.py
+@@ -0,0 +1,205 @@
++import json, os, re, subprocess, sys, time
++import numpy as np, soundfile as sf
++
++import importlib.util
++HERE = os.path.dirname(os.path.abspath(__file__))
++sys.path.insert(0, HERE)
++TOPIC = os.environ["TOPIC"]  # path to a topic module (required)
++_spec = importlib.util.spec_from_file_location("topic", TOPIC)
++T = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(T)
++_stem = os.path.splitext(os.path.basename(TOPIC))[0]
++SCENES = T.SCENES
++from lib import BLUE, TEAL, AMBER, PINK, VIOLET, GRAY
++BRAND_FOOT = getattr(T, "FOOTER", "")
++FINAL = T.FINAL
++FIX = getattr(T, "TTS_FIX", {})
++TTS_DIR = os.environ.get("TTS_DIR", os.path.join(HERE, "tts"))
++OUT = os.path.join(HERE, "build", _stem)
++os.makedirs(f"{OUT}/img", exist_ok=True)
++os.makedirs(f"{OUT}/aud", exist_ok=True)
++VOICE = os.environ.get("VOICE", "af_heart")
++SR = 24000
++LEAD, TAIL, F_STEP, F_SCENE = 0.55, 0.65, 0.35, 0.6
++
++CSS = """
++*{box-sizing:border-box;margin:0;padding:0}
++html,body{width:1920px;height:1080px;overflow:hidden;background:#0d1220;font-family:Inter,sans-serif;color:#e8ecf4}
++#stage{position:relative;width:1920px;height:1080px;
++ background:radial-gradient(1200px 700px at 85% -10%,#1b2a4a 0%,rgba(13,18,32,0) 60%),
++            radial-gradient(900px 600px at -10% 110%,#1a1f3d 0%,rgba(13,18,32,0) 60%),#0d1220}
++.head{position:absolute;left:160px;top:70px;right:160px}
++.tag{font-size:22px;letter-spacing:4px;text-transform:uppercase;color:#5b9dff;font-weight:700}
++.title{font-size:56px;font-weight:800;letter-spacing:-1px;margin-top:10px}
++.foot{position:absolute;left:0;right:0;bottom:0;height:8px;background:#1a2236}
++.bar{height:8px;background:linear-gradient(90deg,#5b9dff,#3fd1b0)}
++.brand{position:absolute;right:60px;bottom:26px;font-size:18px;color:#56607a;letter-spacing:1px}
++.box{position:absolute;border:2px solid var(--c);border-radius:20px;
++ background:color-mix(in srgb,var(--c) 13%,#141b2c);display:flex;flex-direction:column;
++ justify-content:center;align-items:center;text-align:center;padding:0 26px;
++ transition:none;box-shadow:0 10px 30px rgba(0,0,0,.25)}
++.box .t{font-weight:650;line-height:1.2}
++.box .sub{font-size:22px;color:#a3adc2;margin-top:8px;line-height:1.3}
++.box.row{flex-direction:row;justify-content:space-between;text-align:left;padding:0 40px}
++.box.row .sub{margin-top:0}
++.box.mono .t{font-family:'DejaVu Sans Mono',monospace}
++.box.frame{background:rgba(255,255,255,.02);border-style:dashed;box-shadow:none}
++.box.hl{box-shadow:0 0 0 6px color-mix(in srgb,var(--c) 25%,transparent),0 10px 30px rgba(0,0,0,.3)}
++.txt{position:absolute;line-height:1.3}
++.hero{background:linear-gradient(90deg,#ffffff,#9cc2ff 60%,#7fe3cf);-webkit-background-clip:text;color:transparent!important;letter-spacing:-3px;line-height:1.05}
++.pill{position:absolute;border:2px solid var(--c);color:var(--c);border-radius:999px;padding:8px 22px;font-weight:600;
++ background:color-mix(in srgb,var(--c) 10%,#0d1220);white-space:nowrap}
++svg.arrows{position:absolute;left:0;top:0;width:1920px;height:1080px;pointer-events:none;overflow:visible}
++.hide{opacity:0!important}
++.now.box{box-shadow:0 0 0 5px color-mix(in srgb,var(--c) 45%,transparent),0 0 40px color-mix(in srgb,var(--c) 35%,transparent)}
++"""
++
++COLORS = [BLUE, TEAL, AMBER, PINK, VIOLET, GRAY]
++DEFS = "<defs>" + "".join(
++    f'<marker id="h{c[1:]}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" '
++    f'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="{c}"/></marker>' for c in COLORS) + "</defs>"
++
++
++def page(sc, idx, n):
++    head = ""
++    if sc["tag"] or sc["title"]:
++        head = f'<div class="head"><div class="tag">{sc["tag"]}</div><div class="title">{sc["title"]}</div></div>'
++    body = sc["body"].replace('<svg class="arrows" viewBox="0 0 1920 1080">', '<svg class="arrows" viewBox="0 0 1920 1080">' + DEFS)
++    pct = (idx + 1) / n * 100
++    return (f'<!doctype html><html><head><meta charset="utf-8"><style>{CSS}</style></head><body><div id="stage">{head}'
++            f'{body}<div class="brand">{BRAND_FOOT}</div>'
++            f'<div class="foot"><div class="bar" style="width:{pct:.1f}%"></div></div></div></body></html>')
++
++
++STEP_JS = """(k)=>{document.querySelectorAll('[data-s]').forEach(e=>{const s=+e.dataset.s;
++ e.classList.toggle('hide',s>k); e.classList.toggle('now',k>0&&s===k);});}"""
++
++
++def render_images():
++    from playwright.sync_api import sync_playwright
++    if os.path.isdir("/opt/pw-browsers"):
++        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers")
++    n = len(SCENES)
++    with sync_playwright() as p:
++        b = p.chromium.launch()
++        pg = b.new_page(viewport={"width": 1920, "height": 1080})
++        for i, sc in enumerate(SCENES):
++            pg.set_content(page(sc, i, n), wait_until="load")
++            pg.wait_for_timeout(150)
++            for k in range(len(sc["says"])):
++                pg.evaluate(STEP_JS, k)
++                pg.screenshot(path=f"{OUT}/img/s{i:02d}_{k}.png")
++        b.close()
++
++
++# Common acronyms spelled letter by letter. Case-sensitive plain substring replacement.
++DEFAULT_FIX = {"ReAct": "React", "A2A": "A to A", "OTel": "O Tel", "MCP": "M C P", "ADK": "A D K", "LLM": "L L M"}
++
++
++def tts_text(t):
++    for a, b in FIX.items():
++        t = t.replace(a, b)
++    for a, b in DEFAULT_FIX.items():
++        t = t.replace(a, b)
++    return t
++
++
++def render_audio():
++    from kokoro_onnx import Kokoro
++    k = Kokoro(os.path.join(TTS_DIR, "kokoro-v1.0.onnx"), os.path.join(TTS_DIR, "voices-v1.0.bin"))
++    for i, sc in enumerate(SCENES):
++        for j, say in enumerate(sc["says"]):
++            path = f"{OUT}/aud/s{i:02d}_{j}.wav"
++            if os.path.exists(path):
++                continue
++            s, sr = k.create(tts_text(say), voice=VOICE, speed=1.0, lang="en-us")
++            if len(s) < sr * 0.5: raise RuntimeError(f"empty audio for {path}")
++            sf.write(path, s, sr)
++            print("audio", path, round(len(s) / sr, 1), flush=True)
++
++
++def fmt(t):
++    h, m = int(t // 3600), int(t % 3600 // 60)
++    s = t % 60
++    return f"{h:02d}:{m:02d}:{int(s):02d},{int(round((s - int(s)) * 1000)) % 1000:03d}"
++
++
++def chunks(text, maxw=13):
++    out = []
++    for sent in re.split(r"(?<=[.!?:])\s+", text.strip()):
++        w = sent.split()
++        while len(w) > maxw:
++            cut = maxw if len(w) - maxw >= 5 else len(w) // 2
++            out.append(" ".join(w[:cut])); w = w[cut:]
++        if w:
++            out.append(" ".join(w))
++    return out
++
++
++def assemble():
++    clips = []
++    for i, sc in enumerate(SCENES):
++        for j, say in enumerate(sc["says"]):
++            a, _ = sf.read(f"{OUT}/aud/s{i:02d}_{j}.wav", dtype="float32")
++            pause = sc["pause"].get(j, 0)
++            clips.append(dict(img=f"{OUT}/img/s{i:02d}_{j}.png", audio=a, say=say,
++                              dur=LEAD + len(a) / SR + TAIL + pause, scene_start=(j == 0)))
++    starts, t = [], 0.0
++    for c in range(len(clips)):
++        if c > 0:
++            f = F_SCENE if clips[c]["scene_start"] else F_STEP
++            t = starts[-1] + clips[c - 1]["dur"] - f
++            clips[c]["fade"] = f
++        starts.append(t)
++    total = starts[-1] + clips[-1]["dur"]
++    print("clips", len(clips), "total", round(total, 1), "s")
++
++    # audio track
++    buf = np.zeros(int((total + 1) * SR), dtype=np.float32)
++    srt, n = [], 1
++    for c, st in zip(clips, starts):
++        a0 = st + LEAD
++        idx = int(a0 * SR)
++        buf[idx: idx + len(c["audio"])] += c["audio"]
++        alen = len(c["audio"]) / SR
++        parts = chunks(c["say"])
++        weights = [len(p) + 8 for p in parts]
++        acc = a0
++        for p, wgt in zip(parts, weights):
++            d = alen * wgt / sum(weights)
++            srt.append(f"{n}\n{fmt(acc)} --> {fmt(acc + d)}\n{p}\n"); n += 1
++            acc += d
++    peak = np.max(np.abs(buf)) or 1
++    buf = buf / peak * 0.89
++    sf.write(f"{OUT}/narration.wav", buf, SR)
++    open(f"{OUT}/captions.srt", "w").write("\n".join(srt))
++
++    # video via xfade chain
++    args = ["ffmpeg", "-y", "-loglevel", "error"]
++    for c in clips:
++        args += ["-loop", "1", "-framerate", "30", "-t", f"{c['dur']:.3f}", "-i", c["img"]]
++    fl, prev = [], "[0:v]"
++    for k in range(1, len(clips)):
++        lab = f"[v{k}]"
++        fl.append(f"{prev}[{k}:v]xfade=transition=fade:duration={clips[k]['fade']}:offset={starts[k]:.3f}{lab}")
++        prev = lab
++    fl.append(f"{prev}format=yuv420p[vout]")
++    open(f"{OUT}/filter.txt", "w").write(";\n".join(fl))
++    args += ["-filter_complex_script", f"{OUT}/filter.txt", "-map", "[vout]", "-c:v", "libx264",
++             "-preset", "veryfast", "-tune", "stillimage", "-crf", "21", "-r", "30", f"{OUT}/video_only.mp4"]
++    t0 = time.time(); subprocess.run(args, check=True); print("video", round(time.time() - t0), "s")
++    final = FINAL
++    os.makedirs(os.path.dirname(os.path.abspath(final)), exist_ok=True)
++    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", f"{OUT}/video_only.mp4", "-i", f"{OUT}/narration.wav",
++                    "-i", f"{OUT}/captions.srt", "-map", "0:v", "-map", "1:a", "-map", "2:s", "-c:v", "copy",
++                    "-c:a", "aac", "-b:a", "160k", "-c:s", "mov_text", "-metadata:s:s:0", "language=eng",
++                    "-shortest", "-movflags", "+faststart", final], check=True)
++    json.dump([dict(img=c["img"], start=round(s, 2), dur=round(c["dur"], 2)) for c, s in zip(clips, starts)],
++              open(f"{OUT}/timeline.json", "w"), indent=1)
++    print("done", final)
++
++
++if __name__ == "__main__":
++    what = sys.argv[1:] or ["images", "audio", "assemble"]
++    if "images" in what: render_images()
++    if "audio" in what: render_audio()
++    if "assemble" in what: assemble()
+diff --git a/skills/narrated-lesson-video/scripts/check.py b/skills/narrated-lesson-video/scripts/check.py
+new file mode 100644
+index 0000000..a969366
+--- /dev/null
++++ b/skills/narrated-lesson-video/scripts/check.py
+@@ -0,0 +1,24 @@
++import json, os, subprocess, sys
++from PIL import Image
++
++"""Usage: python3 check.py <video.mp4> <out_dir>  -> prints streams, loudness; writes a 4-frame contact sheet."""
++f = sys.argv[1]; S = sys.argv[2]; stem = os.path.splitext(os.path.basename(f))[0].split(".")[0]
++os.makedirs(S, exist_ok=True)
++p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "csv=p=0", f],
++                   capture_output=True, text=True).stdout.split()
++print("streams", p)
++v = subprocess.run(["ffmpeg", "-hide_banner", "-i", f, "-vn", "-af", "volumedetect", "-f", "null", "-"],
++                   capture_output=True, text=True).stderr
++print([l.split("] ")[1] for l in v.splitlines() if "mean_volume" in l or "max_volume" in l])
++dur = float([x for x in p if x.startswith("video")][0].split(",")[1])
++ts = [dur * k for k in (0.15, 0.4, 0.65, 0.9)]
++ims = []
++for i, t in enumerate(ts):
++    out = f"{S}/chk_{stem}_{i}.png"
++    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.1f}", "-i", f, "-frames:v", "1", "-vf", "scale=640:-1", out])
++    ims.append(Image.open(out))
++sheet = Image.new("RGB", (1280, 720))
++for i, im in enumerate(ims):
++    sheet.paste(im, ((i % 2) * 640, (i // 2) * 360))
++sheet.save(f"{S}/chk_{stem}.png")
++print("duration", round(dur), "s; sheet", f"{S}/chk_{stem}.png")
+diff --git a/skills/narrated-lesson-video/scripts/lib.py b/skills/narrated-lesson-video/scripts/lib.py
+new file mode 100644
+index 0000000..e735e7f
+--- /dev/null
++++ b/skills/narrated-lesson-video/scripts/lib.py
+@@ -0,0 +1,54 @@
++"""Slide helpers for narrated lesson videos. A topic file does `from lib import *` and calls scene().
++
++Stage is 1920x1080. Elements carry data-s="n": hidden until narration step n (0-based).
++"""
++
++BLUE, TEAL, AMBER, PINK, VIOLET, GRAY = "#5b9dff", "#3fd1b0", "#ffb547", "#ff6b8b", "#a78bfa", "#8a94a8"
++
++
++def box(x, y, w, h, title, sub="", color=BLUE, s=0, size=30, cls=""):
++    sub_html = f'<div class="sub">{sub}</div>' if sub else ""
++    return (f'<div class="box {cls}" data-s="{s}" style="left:{x}px;top:{y}px;width:{w}px;height:{h}px;'
++            f'--c:{color}"><div class="t" style="font-size:{size}px">{title}</div>{sub_html}</div>')
++
++
++def text(x, y, w, html, s=0, size=26, color="#e8ecf4", align="left", weight=400, cls=""):
++    return (f'<div class="txt {cls}" data-s="{s}" style="left:{x}px;top:{y}px;width:{w}px;font-size:{size}px;'
++            f'color:{color};text-align:{align};font-weight:{weight}">{html}</div>')
++
++
++def pill(x, y, label, color=AMBER, s=0, size=22):
++    return (f'<div class="pill" data-s="{s}" style="left:{x}px;top:{y}px;--c:{color};font-size:{size}px">'
++            f'{label}</div>')
++
++
++def arrow(x1, y1, x2, y2, s=0, color=GRAY, label="", bend=0, lx=0, ly=0, dash=False, both=False):
++    """Quadratic arrow; bend offsets the control point perpendicular to the line."""
++    mx, my = (x1 + x2) / 2, (y1 + y2) / 2
++    dx, dy = x2 - x1, y2 - y1
++    ln = max((dx * dx + dy * dy) ** 0.5, 1)
++    cx, cy = mx - dy / ln * bend, my + dx / ln * bend
++    mid = f'marker-start="url(#h{color[1:]})"' if both else ""
++    d = f"M{x1},{y1} Q{cx},{cy} {x2},{y2}"
++    dash_attr = 'stroke-dasharray="10 8"' if dash else ""
++    out = (f'<path data-s="{s}" d="{d}" stroke="{color}" stroke-width="4" fill="none" {dash_attr} '
++           f'marker-end="url(#h{color[1:]})" {mid}/>')
++    if label:
++        tx, ty = (mx + cx) / 2 + lx, (my + cy) / 2 + ly
++        out += (f'<text data-s="{s}" x="{tx}" y="{ty}" fill="{color}" font-size="22" text-anchor="middle" '
++                f'font-weight="600">{label}</text>')
++    return out
++
++
++def stage(body_html, svg_html=""):
++    return body_html + f'<svg class="arrows" viewBox="0 0 1920 1080">{svg_html}</svg>'
++
++
++SCENES = []
++TTS_FIX = {}
++
++
++def scene(tag, title, html, svg, says, pause=None):
++    """Append one scene. says = list of narration steps; elements with data-s=n appear at step n.
++    pause = {step_index: extra_seconds} of silence after that step (e.g. quiz)."""
++    SCENES.append(dict(tag=tag, title=title, body=stage(html, svg), says=says, pause=pause or {}))
+diff --git a/skills/narrated-lesson-video/scripts/render_queue.py b/skills/narrated-lesson-video/scripts/render_queue.py
+new file mode 100644
+index 0000000..cffc629
+--- /dev/null
++++ b/skills/narrated-lesson-video/scripts/render_queue.py
+@@ -0,0 +1,38 @@
++"""Render queue: renders topics/*.py once a matching topics/*.ready exists, one at a time.
++Usage: python3 render_queue.py N   (N = number of lessons to wait for)
++NEVER rename this file to queue.py: it would shadow Python's stdlib `queue` and every render would recurse."""
++import glob, os, subprocess, sys, time
++
++os.chdir(os.path.dirname(os.path.abspath(__file__)))
++EXPECT = int(sys.argv[1]) if len(sys.argv) > 1 else 1
++done, failed = set(), set()
++LOG = "build/queue.log"
++os.makedirs("build", exist_ok=True)
++
++
++def log(msg):
++    line = time.strftime("%H:%M:%S ") + msg
++    print(line, flush=True)
++    open(LOG, "a").write(line + "\n")
++
++
++while len(done) + len(failed) < EXPECT:
++    ready = sorted(r[:-6] + ".py" for r in glob.glob("topics/*.ready"))
++    todo = [t for t in ready if t not in done and t not in failed and os.path.exists(t)]
++    if not todo:
++        time.sleep(10)
++        continue
++    t = todo[0]
++    log(f"START {t}")
++    t0 = time.time()
++    env = dict(os.environ, TOPIC=os.path.abspath(t))
++    r = subprocess.run(["python3", "build.py", "images", "audio", "assemble"], env=env,
++                       capture_output=True, text=True)
++    open(f"build/{os.path.basename(t)[:-3]}.log", "w").write(r.stdout + r.stderr)
++    if r.returncode == 0:
++        done.add(t)
++        log(f"DONE {t} in {int(time.time() - t0)}s :: {r.stdout.strip().splitlines()[-1]}")
++    else:
++        failed.add(t)
++        log(f"FAIL {t} :: {(r.stderr or r.stdout).strip().splitlines()[-1][:300]}")
++log(f"QUEUE FINISHED done={len(done)} failed={len(failed)}")
+diff --git a/skills/narrated-lesson-video/scripts/sheet.py b/skills/narrated-lesson-video/scripts/sheet.py
+new file mode 100644
+index 0000000..44b857d
+--- /dev/null
++++ b/skills/narrated-lesson-video/scripts/sheet.py
+@@ -0,0 +1,14 @@
++"""Usage: python3 sheet.py <img_dir> <out_dir>  -> contact sheets (2x3) of the LAST step of every scene."""
++import glob, os, sys
++from PIL import Image
++src, out = sys.argv[1], sys.argv[2]; os.makedirs(out, exist_ok=True)
++last = {}
++for f in sorted(glob.glob(os.path.join(src, "s*_*.png"))):
++    sc, k = os.path.basename(f)[:-4].split("_"); 
++    if sc not in last or int(k) > last[sc][0]: last[sc] = (int(k), f)
++sel = [v[1] for _, v in sorted(last.items())]
++for g in range(0, len(sel), 6):
++    sheet = Image.new("RGB", (1280, 1080), "black")
++    for i, f in enumerate(sel[g:g + 6]):
++        sheet.paste(Image.open(f).resize((640, 360)), ((i % 2) * 640, (i // 2) * 360))
++    p = os.path.join(out, f"sheet{g // 6}.png"); sheet.save(p); print(p)
+-- 
+2.43.0
+
